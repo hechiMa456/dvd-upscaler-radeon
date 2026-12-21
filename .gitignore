@@ -1,0 +1,32 @@
+# Python / Virtual Environment
+.venv/
+__pycache__/
+*.py[cod]
+
+# Downloaded binaries & portable runtimes
+vs/
+vs-r74/
+downloads/
+
+# AI models (downloaded by setup.ps1)
+models/*.onnx
+models/*.pth
+models/*.bin
+models/*.param
+
+# Video outputs & index caches
+output/
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.ts
+*.vob
+*.bsindex
+*.lwi
+*.ffindex
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
