@@ -1,16 +1,17 @@
-# DVD Upscaler (Windows + DirectML / AMD Radeon)
+# DVD Upscaler (Windows + AMD Radeon / NVIDIA)
 
 [English](README.md) | **日本語**
 
-Windows 環境（特に **AMD Radeon / DirectML**）で、インターレース付きの SD/DVD 実写動画や、ボケたまま 1080p 化された動画を **無料でくっきり 1080p / 30fps に復元・アップスケール** するための VapourSynth + ONNX Runtime (DirectML) + FFmpeg パイプラインです。
-
-**AMD Radeon RX 7600 (8GB)** にて実機検証済みです（CUDA / TensorRT 不要）。
+Windows 環境（**AMD Radeon / DirectML** および **NVIDIA / TensorRT・CUDA・DirectML**）で、インターレース付きの SD/DVD 実写動画や、ボケたまま 1080p 化された動画を **無料でくっきり 1080p / 30fps に復元・アップスケール** するための VapourSynth + vs-mlrt + FFmpeg パイプラインです。
 
 ---
 
 ## 主な特徴
 
-- **AMD Radeon 対応（DirectML FP16 + AMF）**: 推論に `vs-mlrt`（ONNX Runtime DirectML）、書き出しに AMD ハードウェアエンコーダ（`hevc_amf` / `av1_amf`）を使用。他社 GPU（NVIDIA / Intel）でも推論は DirectML で動作し、エンコーダに `-Encoder libx265` を指定すれば利用できます。
+- **AMD Radeon / NVIDIA 両対応**:
+  - **NVIDIA**: 推論に `vs-mlrt` の TensorRT (`trt`・最速) または ONNX Runtime CUDA (`cuda`)、書き出しに NVENC (`hevc_nvenc` / `h264_nvenc` / `av1_nvenc`) を使用。マルチ GPU 環境では `-DeviceId` で使用 GPU を指定できます。
+  - **AMD Radeon（および Intel / 汎用）**: 推論に DirectML (`dml`)、書き出しに AMD AMF (`hevc_amf` / `av1_amf`) または `libx265` を使用。
+  - `setup.ps1` と `upscale.ps1` が GPU ベンダーを自動判定し、最適なバックエンドとエンコーダを選択します。
 - **インターレース縞を自動除去**: ストリームのフィールド情報を自動判定し、インターレース動画（`tt`/`tb`/`bb`/`bt`）のみ `Bwdif` でデインターレース。プログレッシブ動画への二重処理を防ぎます。
 - **常にクリーンな 1080p / 30fps 出力**:
   - `16:9` → `1920×1080`、`4:3` → `1440×1080` に自動固定（意図せず 4K になる事故を防止）。
@@ -25,7 +26,9 @@ Windows 環境（特に **AMD Radeon / DirectML**）で、インターレース�
 ## 動作要件
 
 - **OS**: Windows 10 / 11 (64bit)
-- **GPU**: DirectX 12 対応 GPU（**AMD Radeon RX 7600 8GB** にて検証済み）
+- **GPU**:
+  - **AMD / Intel**: DirectX 12 対応 GPU（**AMD Radeon RX 7600 8GB** にて検証済み）
+  - **NVIDIA**: GeForce GTX/RTX シリーズ（`setup.ps1` が CUDA 13.2 + cuDNN + TensorRT ランタイムを自動導入。**RTX 2080 Ti 11GB** にて検証）
 - **前提ツール**: [`uv`](https://docs.astral.sh/uv/)、[`FFmpeg`](https://ffmpeg.org/)、[`7-Zip`](https://www.7-zip.org/)
   - `setup.ps1` が自動で有無をチェックし、未導入時は導入コマンドを案内します（`-InstallDeps` 指定で `winget` 自動インストールも可能）。
 
@@ -64,16 +67,18 @@ cd dvd-upscaler-radeon
 
 ### 3. 本番変換（フル尺）
 
-好みのプリセットが決まったら実行します（デフォルトは `sharp`）：
+好みのプリセットが決まったら実行します（デフォルトは `sharp`、バックエンド・エンコーダは自動選択）：
 
 ```powershell
 .\upscale.ps1 -InputFile "C:\path\to\video.mkv"
 ```
 
-AMD 以外の GPU をお使いの場合は、CPU エンコーダ（`libx265`）を指定してください：
+バックエンドや使用 GPU（マルチ GPU 時）、エンコーダを明示指定することもできます：
 
 ```powershell
-.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Encoder libx265
+.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Backend trt -DeviceId 0 -Encoder hevc_nvenc
+.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Backend cuda -Encoder hevc_nvenc
+.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Backend dml -Encoder libx265
 ```
 
 ---
@@ -88,6 +93,19 @@ AMD 以外の GPU をお使いの場合は、CPU エンコーダ（`libx265`）�
 | **`strong`** | `4xNomos8k_span_otf_strong` | ボケ除去・DVD圧縮ノイズ低減に強い | 約 13.5 fps | 約 18〜20 fps |
 | **`natural`** | `4xLSDIRCompactv2` | Compact系・自然な写真寄りディテール | 約 12.5 fps | 約 17〜19 fps |
 
+### グラビア・実写人物向け追加プリセット（NVIDIA / TensorRT 推奨）
+
+| プリセット | モデル | 特徴 | RTX 2080 Ti 実測 (480p→1080p) |
+| :--- | :--- | :--- | :---: |
+| **`photo_span`** | `4xPurePhoto-Span` | SPAN系・超高速なポートレート/写真向け | **74.99 fps** |
+| **`mosr`** | `4xNomos2_hq_mosr` | Nomos2系・高速な次世代バランス型 | **10.33 → 11.75 fps** (`-UseCudaGraph`) |
+| **`photo`** | `4xPurePhoto-RealPLSKR` | RealPLKSR系・肌/髪/砂浜が最も自然（**推奨**） | **7.24 fps** (`s=2, cg=1`) |
+| **`nomos2`** | `4xNomos2_realplksr_dysample` | RealPLKSR + DySample・固定256タイル (`ov=12`) | **3.44 fps → 8.56 fps** (2 GPU 並列+最適化) |
+
+一括比較モード: `-ModelPreset compare`（軽量3種）/ `compare_gravure`（追加4種）/ `compare_all`（全7種）
+
+※ `4xFaceUpDAT.onnx`（配布元版）は ONNX 内の `Reshape` が `64×64` 固定相当になっており TensorRT 10.16 ではビルド不可のため除外しています。
+
 ---
 
 ## オプション一覧（`upscale.ps1`）
@@ -96,13 +114,20 @@ AMD 以外の GPU をお使いの場合は、CPU エンコーダ（`libx265`）�
 | :--- | :---: | :--- |
 | `-InputFile` | *(必須)* | 入力動画ファイルのパス（`.mkv`, `.mp4` 等） |
 | `-OutputFile` | `output\*_1080p_*.mp4` | 出力ファイルパスを明示指定 |
-| `-ModelPreset` | `sharp` | `sharp` / `strong` / `natural` / `compare` |
+| `-ModelPreset` | `sharp` | `sharp` / `strong` / `natural` / `photo_span` / `mosr` / `photo` / `nomos2` / `compare` / `compare_gravure` / `compare_all` |
 | `-Model` | `""` | 任意の `.onnx` モデルパスを指定（`-ModelPreset` を上書き） |
-| `-Deint` | `auto` | `auto` / `single` (30p TFF) / `single_bff` / `bob` (60p TFF) / `bob_bff` / `none` |
+| `-Deint` | `auto` | `auto`（30点 `comb` 実測判定）/ `single` / `single_bff` / `bob` / `bob_bff` / `none` |
+| `-PreClean` | `none` | `none` / `light`（`deblock + atadenoise` 前処理。MPEG-2 ブロック・揺れ低減） |
 | `-Target30fps` | `$true` | 60fps 入力を 30fps 化（`-Target30fps:$false` で 60fps 維持） |
 | `-Blend` | `1.0` | AI出力のブレンド率（`0.0`〜`1.0`。少し柔らかくするなら `0.80`〜`0.85`） |
-| `-Encoder` | `hevc_amf` | `hevc_amf` / `av1_amf` / `libx265` |
-| `-Quality` | `20` | AMF の CQP / `libx265` の CRF（小さいほど高画質・大容量、目安 `18`〜`24`） |
+| `-Backend` | `auto` | `auto` / `trt` (NVIDIA TensorRT) / `cuda` (NVIDIA ORT CUDA) / `dml` (DirectML) |
+| `-Resolution` | `1080p` | `1080p`（縮小スーパーサンプリング）/ `native`（AI 等倍 4×・元 SAR 維持） |
+| `-DeviceId` | `0` | 単一 GPU 実行時の GPU 番号（NVENC の `-gpu` にも連動） |
+| `-GpuIds` | `""` | マルチ GPU 並列実行（例: `"0,1"` でフレーム 2 分割＋無劣化結合） |
+| `-NumStreams` | `0` | 推論ストリーム数の上書き（`0` でプリセット既定値、`mosr` は `2`） |
+| `-UseCudaGraph` | `$false` | TensorRT バックエンドで CUDA Graph を有効化（`mosr` で約 +12%） |
+| `-Encoder` | `auto` | `auto` / `hevc_nvenc` / `h264_nvenc` / `av1_nvenc` / `hevc_amf` / `av1_amf` / `libx265` |
+| `-Quality` | `20` | NVENC の CQ / AMF の CQP / `libx265` の CRF（小さいほど高画質・大容量、目安 `18`〜`24`） |
 | `-Grain` | `2` | 極薄フィルムグレイン強度（`0` で無効、`2`〜`3` で自然な肌質） |
 | `-StartSeconds` | `0` | テスト切り出しの開始秒 |
 | `-TestSeconds` | `0` | テスト切り出しの長さ（秒、`0` でフル尺） |

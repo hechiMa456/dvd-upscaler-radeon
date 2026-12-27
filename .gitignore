@@ -8,11 +8,14 @@ vs/
 vs-r74/
 downloads/
 
-# AI models (downloaded by setup.ps1)
+# AI models & TensorRT caches (downloaded/generated locally)
 models/*.onnx
 models/*.pth
 models/*.bin
 models/*.param
+models/*.engine
+models/*.engine.cache
+models/*.cache
 
 # Video outputs & index caches
 output/

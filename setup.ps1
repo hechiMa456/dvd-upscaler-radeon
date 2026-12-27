@@ -1,4 +1,12 @@
 param(
+    # Inference backend to install:
+    #   auto : detect GPU vendor (NVIDIA -> trt+cuda+dml, others -> dml)
+    #   dml  : DirectML only (lightweight; AMD / Intel / NVIDIA)
+    #   cuda : ORT CUDA + DirectML (NVIDIA; downloads CUDA/cuDNN runtime)
+    #   trt  : TensorRT + ORT CUDA + DirectML (NVIDIA; fastest, downloads CUDA/cuDNN/TRT runtime)
+    [ValidateSet("auto", "dml", "cuda", "trt")]
+    [string]$Backend = "auto",
+
     # Automatically install missing prerequisites (uv, FFmpeg, 7-Zip) via winget
     [switch]$InstallDeps,
 
@@ -37,7 +45,7 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
 }
 $sevenZip = Find-7Zip
 if (-not $sevenZip) {
-    $missing += @{ Name = "7-Zip"; WingetId = "7zip.7zip" }
+    Write-Host "  [info] System 7-Zip not found; will download standalone 7zr.exe into downloads/ (and use Expand-Archive for .zip)." -ForegroundColor Yellow
 }
 
 if ($missing.Count -gt 0) {
@@ -62,7 +70,31 @@ if ($missing.Count -gt 0) {
         exit 1
     }
 }
-Write-Host "OK: uv, ffmpeg, and 7-Zip found." -ForegroundColor Green
+function Detect-GpuVendor {
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+        return "nvidia"
+    }
+    try {
+        $gpus = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue
+        foreach ($g in $gpus) {
+            if ($g.Name -match "NVIDIA") { return "nvidia" }
+        }
+        foreach ($g in $gpus) {
+            if ($g.Name -match "AMD|Radeon") { return "amd" }
+        }
+    } catch {}
+    return "other"
+}
+
+$gpuVendor = Detect-GpuVendor
+$resolvedBackend = $Backend
+if ($resolvedBackend -eq "auto") {
+    $resolvedBackend = if ($gpuVendor -eq "nvidia") { "trt" } else { "dml" }
+}
+$installCuda = $resolvedBackend -in @("cuda", "trt")
+$installTrt  = $resolvedBackend -eq "trt"
+
+Write-Host "GPU vendor: $gpuVendor | Setup backend: $resolvedBackend (CUDA runtime: $installCuda, TensorRT: $installTrt)" -ForegroundColor Cyan
 
 function Download-File([string]$Url, [string]$Dest, [string]$Label) {
     if ((Test-Path $Dest) -and (-not $Force)) {
@@ -78,6 +110,12 @@ function Download-File([string]$Url, [string]$Dest, [string]$Label) {
     Write-Host "         saved ($mb MB)"
 }
 
+if (-not $sevenZip) {
+    $sevenZip = Join-Path $dlDir "7zr.exe"
+    Download-File -Url "https://www.7-zip.org/a/7zr.exe" -Dest $sevenZip -Label "7-Zip standalone console (7zr.exe)"
+}
+Write-Host "OK: uv, ffmpeg, and 7-Zip extractor ready ($sevenZip)." -ForegroundColor Green
+
 # 2. Download VapourSynth R74 + compatible plugins
 #    Note: VapourSynth R74 supports API R4.2 & R3.6, which is required for vs-mlrt (API 3) and BestSource R16.
 Write-Host "`n=== 2. Downloading VapourSynth R74 & plugins ===" -ForegroundColor Cyan
@@ -91,7 +129,7 @@ $packages = @(
     @{
         File  = "VSORT-Windows-x64.v15.16.7z"
         Url   = "https://github.com/AmusementClub/vs-mlrt/releases/download/v15.16/VSORT-Windows-x64.v15.16.7z"
-        Label = "vs-mlrt v15.16 (ONNX Runtime / DirectML)"
+        Label = "vs-mlrt v15.16 (ONNX Runtime / DirectML & CUDA)"
     },
     @{
         File  = "scripts.v15.16.7z"
@@ -110,6 +148,29 @@ $packages = @(
     }
 )
 
+if ($installTrt) {
+    $packages += @{
+        File  = "VSTRT-Windows-x64.v15.16.7z"
+        Url   = "https://github.com/AmusementClub/vs-mlrt/releases/download/v15.16/VSTRT-Windows-x64.v15.16.7z"
+        Label = "vs-mlrt v15.16 (TensorRT plugin + trtexec)"
+    }
+}
+
+if ($installCuda) {
+    $packages += @(
+        @{
+            File  = "vsmlrt-cuda.v15.16.7z.001"
+            Url   = "https://github.com/AmusementClub/vs-mlrt/releases/download/v15.16/vsmlrt-cuda.v15.16.7z.001"
+            Label = "vs-mlrt v15.16 CUDA/cuDNN/TensorRT runtime (part 1/2, ~2.0 GB)"
+        },
+        @{
+            File  = "vsmlrt-cuda.v15.16.7z.002"
+            Url   = "https://github.com/AmusementClub/vs-mlrt/releases/download/v15.16/vsmlrt-cuda.v15.16.7z.002"
+            Label = "vs-mlrt v15.16 CUDA/cuDNN/TensorRT runtime (part 2/2, ~0.4 GB)"
+        }
+    )
+}
+
 foreach ($pkg in $packages) {
     Download-File -Url $pkg.Url -Dest (Join-Path $dlDir $pkg.File) -Label $pkg.Label
 }
@@ -121,7 +182,12 @@ Push-Location $scriptDir
 try {
     if ($Force -or (-not (Test-Path "$vsR74Dir\wheel"))) {
         Remove-Item -Recurse -Force $vsR74Dir -ErrorAction SilentlyContinue
-        & $sevenZip x (Join-Path $dlDir "VapourSynth64-Portable-R74.zip") "-o$vsR74Dir" -y | Out-Null
+        $vsZip = Join-Path $dlDir "VapourSynth64-Portable-R74.zip"
+        if ($sevenZip -match '7zr\.exe$') {
+            Expand-Archive -Path $vsZip -DestinationPath $vsR74Dir -Force
+        } else {
+            & $sevenZip x $vsZip "-o$vsR74Dir" -y | Out-Null
+        }
     }
 
     if ($Force -or (-not (Test-Path ".venv\Scripts\python.exe"))) {
@@ -131,6 +197,8 @@ try {
     $whl = Get-ChildItem "$vsR74Dir\wheel\*.whl" | Select-Object -First 1
     if (-not $whl) { throw "VapourSynth wheel not found in $vsR74Dir\wheel" }
     uv pip install --python .venv\Scripts\python.exe --reinstall $whl.FullName
+    # Required by vsmlrt.get_input_name() when ONNX models use non-'input' tensor names (e.g. 'image', 'onnx::Conv_0')
+    uv pip install --python .venv\Scripts\python.exe onnx
 
     $vsPkgDir = & .venv\Scripts\python.exe -c "import vapoursynth, os; print(os.path.dirname(vapoursynth.__file__))"
     $plugDir  = Join-Path $vsPkgDir "plugins"
@@ -142,8 +210,20 @@ try {
     & $sevenZip x (Join-Path $dlDir "Bwdif-r4.1-win64.7z") "-o$plugDir" -y | Out-Null
     & $sevenZip x (Join-Path $dlDir "scripts.v15.16.7z") "-o$sitePkg" -y | Out-Null
 
-    # Remove CUDA provider DLL (DirectML uses DirectML.dll + onnxruntime.dll)
-    Remove-Item (Join-Path $plugDir "vsort\onnxruntime_providers_cuda.dll") -ErrorAction SilentlyContinue
+    if ($installCuda) {
+        Write-Host "  [extract] vsmlrt-cuda runtime DLLs (this may take a moment) ..."
+        & $sevenZip x (Join-Path $dlDir "vsmlrt-cuda.v15.16.7z.001") "-o$plugDir" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract vsmlrt-cuda runtime archive." }
+    } else {
+        # DirectML-only setup: remove CUDA provider DLL (DirectML uses DirectML.dll + onnxruntime.dll)
+        Remove-Item (Join-Path $plugDir "vsort\onnxruntime_providers_cuda.dll") -ErrorAction SilentlyContinue
+    }
+
+    if ($installTrt) {
+        Write-Host "  [extract] VSTRT plugin & trtexec ..."
+        & $sevenZip x (Join-Path $dlDir "VSTRT-Windows-x64.v15.16.7z") "-o$plugDir" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract VSTRT archive." }
+    }
 
     # Configure VSScript for this venv
     & .venv\Scripts\vapoursynth.exe config
@@ -156,9 +236,15 @@ Write-Host "`n=== 4. Downloading 4x realistic ONNX models ===" -ForegroundColor 
 
 $hfBase = "https://huggingface.co/notaneimu/onnx-image-models/resolve/main"
 $models = @(
+    # Fast lightweight presets (sharp / strong / natural)
     "4x-ClearRealityV1-fp32-opset17.onnx",
     "4xNomos8k_span_otf_strong_fp32_opset17.onnx",
-    "4xLSDIRCompactv2.onnx"
+    "4xLSDIRCompactv2.onnx",
+    # Gravure / live-action portrait candidates (photo_span / mosr / photo / nomos2)
+    "4xPurePhoto-Span.onnx",
+    "4xPurePhoto-RealPLSKR.onnx",
+    "4xNomos2_realplksr_dysample_256_fp32_fullyoptimized.onnx",
+    "4xNomos2_hq_mosr_fp32.onnx"
 )
 foreach ($m in $models) {
     Download-File -Url "$hfBase/$m" -Dest (Join-Path $modelsDir $m) -Label $m
@@ -169,19 +255,20 @@ Remove-Item -Recurse -Force $dlDir -ErrorAction SilentlyContinue
 
 # 6. Verify installation
 Write-Host "`n=== 5. Verifying VapourSynth & plugins ===" -ForegroundColor Cyan
+$requiredPlugins = if ($installTrt) { "('bs', 'bwdif', 'ort', 'trt')" } else { "('bs', 'bwdif', 'ort')" }
 $verifyCode = @"
 import vapoursynth as vs
 import vsmlrt
 core = vs.core
 ok = True
-for name in ("bs", "bwdif", "ort"):
+for name in ${requiredPlugins}:
     present = hasattr(core, name)
     print(f"  plugin {name:6s}: {'OK' if present else 'MISSING'}")
     ok = ok and present
 if not ok:
     raise SystemExit(1)
 "@
-& (Join-Path $scriptDir ".venv\Scripts\python.exe") -c $verifyCode
+$verifyCode | & (Join-Path $scriptDir ".venv\Scripts\python.exe") -
 if ($LASTEXITCODE -ne 0) {
     throw "Plugin verification failed."
 }

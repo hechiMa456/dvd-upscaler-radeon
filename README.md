@@ -1,14 +1,17 @@
-# DVD Upscaler (Windows + DirectML / AMD Radeon)
+# DVD Upscaler (Windows + AMD Radeon / NVIDIA)
 
 **English** | [日本語](README.ja.md)
 
-A lightweight, free, open-source VapourSynth + ONNX Runtime (DirectML) + FFmpeg pipeline for restoring and upscaling interlaced SD/DVD live-action videos (or blurry pre-upscaled 1080p rips) to crisp **1080p / 30fps** on Windows — **verified on AMD Radeon (RX 7600 8GB)** without needing CUDA or TensorRT.
+A lightweight, free, open-source VapourSynth + vs-mlrt + FFmpeg pipeline for restoring and upscaling interlaced SD/DVD live-action videos (or blurry pre-upscaled 1080p rips) to crisp **1080p / 30fps** on Windows — supporting both **AMD Radeon (DirectML + AMF)** and **NVIDIA GeForce/RTX (TensorRT / CUDA / DirectML + NVENC)**.
 
 ---
 
 ## Features
 
-- **AMD Radeon Ready (DirectML FP16 + AMF)**: Uses `vs-mlrt` (ONNX Runtime DirectML) for GPU inference and AMD AMF (`hevc_amf` / `av1_amf`) for fast hardware encoding. Non-AMD GPU users can use `-Encoder libx265`.
+- **Cross-GPU Support (AMD Radeon & NVIDIA)**:
+  - **NVIDIA**: Uses `vs-mlrt` TensorRT (`trt`, fastest) or ONNX Runtime CUDA (`cuda`) for GPU inference and `hevc_nvenc` / `h264_nvenc` / `av1_nvenc` for hardware encoding. Multi-GPU device selection via `-DeviceId`.
+  - **AMD Radeon (and Intel / fallback)**: Uses `vs-mlrt` ONNX Runtime DirectML (`dml`) and AMD AMF (`hevc_amf` / `av1_amf`) or `libx265`.
+  - `setup.ps1` and `upscale.ps1` auto-detect your GPU vendor and pick the best available backend & encoder automatically.
 - **No More Combing Artifacts**: Auto-detects interlaced streams (`tt`/`tb`/`bb`/`bt`) and applies `Bwdif` deinterlacing; skips deinterlacing on progressive sources.
 - **Always Outputs Clean 1080p / 30fps**:
   - Automatically maps `16:9` → `1920×1080` and `4:3` → `1440×1080` (never accidentally outputs 4K).
@@ -23,7 +26,9 @@ A lightweight, free, open-source VapourSynth + ONNX Runtime (DirectML) + FFmpeg 
 ## Requirements
 
 - **OS**: Windows 10 / 11 (x64)
-- **GPU**: DirectX 12 GPU (tested on **AMD Radeon RX 7600 8GB**; DirectML inference also works on Intel Arc / NVIDIA)
+- **GPU**:
+  - **AMD / Intel**: DirectX 12 GPU (tested on **AMD Radeon RX 7600 8GB**)
+  - **NVIDIA**: GeForce GTX/RTX GPU (auto-installs CUDA 13.2 + cuDNN + TensorRT runtime via `setup.ps1`; tested on **RTX 2080 Ti 11GB**)
 - **Tools**: [`uv`](https://docs.astral.sh/uv/), [`FFmpeg`](https://ffmpeg.org/), [`7-Zip`](https://www.7-zip.org/)
   - `setup.ps1` checks these automatically and can install missing ones via `winget` when passed `-InstallDeps`.
 
@@ -62,16 +67,18 @@ Outputs are saved to `output/`:
 
 ### 3. Full Upscale
 
-Once you pick your favorite preset (`sharp` is the default):
+Once you pick your favorite preset (`sharp` is the default), the backend and encoder are chosen automatically:
 
 ```powershell
 .\upscale.ps1 -InputFile "C:\path\to\video.mkv"
 ```
 
-Non-AMD GPU users (NVIDIA / Intel / CPU encode):
+You can also override backend, GPU index (for multi-GPU rigs), or encoder explicitly:
 
 ```powershell
-.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Encoder libx265
+.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Backend trt -DeviceId 0 -Encoder hevc_nvenc
+.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Backend cuda -Encoder hevc_nvenc
+.\upscale.ps1 -InputFile "C:\path\to\video.mkv" -Backend dml -Encoder libx265
 ```
 
 ---
@@ -86,6 +93,19 @@ Measured on **AMD Ryzen 7 7700 + AMD Radeon RX 7600 (8GB)** (`540p → 4x Direct
 | **`strong`** | `4xNomos8k_span_otf_strong` | Strong deblur & heavy DVD compression cleanup | ~13.5 fps | ~18–20 fps |
 | **`natural`** | `4xLSDIRCompactv2` | Compact architecture, natural photographic texture | ~12.5 fps | ~17–19 fps |
 
+### Additional Gravure / Live-Action Portrait Presets (Recommended for NVIDIA / TensorRT)
+
+| Preset | Model | Characteristics | RTX 2080 Ti (480p→1080p) |
+| :--- | :--- | :--- | :---: |
+| **`photo_span`** | `4xPurePhoto-Span` | Ultra-fast portrait/photo-tuned SPAN | **74.99 fps** |
+| **`mosr`** | `4xNomos2_hq_mosr` | Nomos2 HQ MOSR, fast next-gen quality/speed balance | **10.33 → 11.75 fps** (`-UseCudaGraph`) |
+| **`photo`** | `4xPurePhoto-RealPLSKR` | RealPLKSR, most natural skin, hair & fine texture (**recommended**) | **7.24 fps** (`s=2, cg=1`) |
+| **`nomos2`** | `4xNomos2_realplksr_dysample` | RealPLKSR + DySample, fixed 256×256 tiles (`ov=12`) | **3.44 → 8.56 fps** (2 GPU + tuned) |
+
+Comparison modes: `-ModelPreset compare` (3 fast models), `compare_gravure` (4 portrait candidates), `compare_all` (all 7).
+
+*(Note: `4xFaceUpDAT.onnx` from the upstream ONNX repo fails to build in TensorRT 10.16 due to a hardcoded `Reshape` shape in its export, so it is excluded.)*
+
 ---
 
 ## Options Reference (`upscale.ps1`)
@@ -94,13 +114,20 @@ Measured on **AMD Ryzen 7 7700 + AMD Radeon RX 7600 (8GB)** (`540p → 4x Direct
 | :--- | :---: | :--- |
 | `-InputFile` | *(required)* | Input video path (`.mkv`, `.mp4`, etc.) |
 | `-OutputFile` | `output\*_1080p_*.mp4` | Custom output file path |
-| `-ModelPreset` | `sharp` | `sharp` / `strong` / `natural` / `compare` |
+| `-ModelPreset` | `sharp` | `sharp` / `strong` / `natural` / `photo_span` / `mosr` / `photo` / `nomos2` / `compare` / `compare_gravure` / `compare_all` |
 | `-Model` | `""` | Path to a custom `.onnx` model (overrides `-ModelPreset`) |
-| `-Deint` | `auto` | `auto` / `single` (30p TFF) / `single_bff` / `bob` (60p TFF) / `bob_bff` / `none` |
+| `-Deint` | `auto` | `auto` (30-sample `comb` check) / `single` / `single_bff` / `bob` / `bob_bff` / `none` |
+| `-PreClean` | `none` | `none` / `light` (`deblock + atadenoise` pre-pass to reduce MPEG-2 blocking & shimmer) |
 | `-Target30fps` | `$true` | Down-convert 60fps to 30fps (`-Target30fps:$false` to keep 60fps) |
 | `-Blend` | `1.0` | AI blend weight (`0.0`–`1.0`; try `0.80`–`0.85` for a softer look) |
-| `-Encoder` | `hevc_amf` | `hevc_amf` / `av1_amf` / `libx265` |
-| `-Quality` | `20` | CQP (AMF) or CRF (`libx265`); lower = higher quality (18–24 recommended) |
+| `-Backend` | `auto` | `auto` / `trt` (NVIDIA TensorRT) / `cuda` (NVIDIA ORT CUDA) / `dml` (DirectML) |
+| `-Resolution` | `1080p` | `1080p` (supersampled) / `native` (exact 4× model output, original SAR preserved) |
+| `-DeviceId` | `0` | Single-GPU device index (also selects NVENC GPU) |
+| `-GpuIds` | `""` | Parallel multi-GPU split & lossless concat (e.g. `"0,1"`) |
+| `-NumStreams` | `0` | Override concurrent inference streams (`0` = preset default; `mosr` defaults to `2`) |
+| `-UseCudaGraph` | `$false` | Enable CUDA Graph for TensorRT backend (+~12% on `mosr`) |
+| `-Encoder` | `auto` | `auto` / `hevc_nvenc` / `h264_nvenc` / `av1_nvenc` / `hevc_amf` / `av1_amf` / `libx265` |
+| `-Quality` | `20` | CQ (NVENC), CQP (AMF), or CRF (`libx265`); lower = higher quality (18–24 recommended) |
 | `-Grain` | `2` | Subtle film grain strength (`0` to disable, `2`–`3` for natural skin texture) |
 | `-StartSeconds` | `0` | Start timestamp (seconds) for test clips |
 | `-TestSeconds` | `0` | Duration (seconds) for test clips (`0` = full video) |
