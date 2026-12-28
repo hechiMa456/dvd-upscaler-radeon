@@ -19,6 +19,7 @@ if not src:
 base_dir = os.path.dirname(os.path.abspath(__file__))
 model_path = _arg("model", os.path.join(base_dir, "models", "4x-ClearRealityV1-fp32-opset17.onnx"))
 deint = _arg("deint", "none").lower()          # none, single (30p TFF), single_bff (30p BFF), bob (60p TFF), bob_bff
+pre_clean = _arg("pre_clean", "none").lower()  # none, hq (znedi3 deint + MDegrain2 motion-compensated denoise)
 target_30fps = _arg("target_30fps", "1") == "1"
 pre_scale_hd = _arg("pre_scale_hd", "1") == "1"  # If input > 600p (e.g. blurry 1080p DVD), downscale to 540p before 4x AI
 blend = float(_arg("blend", "1.0"))            # 1.0 = 100% AI (crisp); 0.75-0.85 = softer/more original texture
@@ -41,29 +42,14 @@ last_frame = int(_arg("last_frame", "-1"))      # inclusive
 clip = core.bs.VideoSource(source=src)
 orig_h = clip.height
 
-# Optional trim BEFORE heavy processing (frame-exact split or time-based preview)
-fps_in = clip.fps.numerator / clip.fps.denominator if clip.fps.denominator else 29.97
-if first_frame >= 0:
-    first = max(0, min(clip.num_frames - 1, first_frame))
-    last = min(clip.num_frames - 1, last_frame) if last_frame >= 0 else (clip.num_frames - 1)
-    clip = clip.std.Trim(first=first, last=last)
-elif start_sec > 0 or duration_sec > 0:
-    first = int(round(start_sec * fps_in))
-    if duration_sec > 0:
-        last = min(clip.num_frames - 1, first + int(round(duration_sec * fps_in)) - 1)
+# 2. Deinterlace (use znedi3 when pre_clean=hq for sharper edges & less moire; otherwise Bwdif)
+if deint in ("single", "single_bff", "bob", "bob_bff"):
+    field_map = {"single": 1, "single_bff": 0, "bob": 3, "bob_bff": 2}
+    fld = field_map[deint]
+    if pre_clean == "hq":
+        clip = core.znedi3.nnedi3(clip, field=fld)
     else:
-        last = clip.num_frames - 1
-    clip = clip.std.Trim(first=first, last=last)
-
-# 2. Deinterlace (only when needed; decided by upscale.ps1 auto-detection or manual override)
-if deint == "single":
-    clip = core.bwdif.Bwdif(clip, field=1)
-elif deint == "single_bff":
-    clip = core.bwdif.Bwdif(clip, field=0)
-elif deint == "bob":
-    clip = core.bwdif.Bwdif(clip, field=3)
-elif deint == "bob_bff":
-    clip = core.bwdif.Bwdif(clip, field=2)
+        clip = core.bwdif.Bwdif(clip, field=fld)
 elif deint == "none":
     pass
 else:
@@ -74,14 +60,51 @@ fps_now = clip.fps.numerator / clip.fps.denominator if clip.fps.denominator else
 if target_30fps and fps_now > 45.0:
     clip = clip.std.SelectEvery(cycle=2, offsets=0)
 
-# 4. If input is already upscaled/blurry HD (>600p), downscale to 540p so 4x AI actually restores detail
+# 3b. Optional HQ motion-compensated temporal denoise BEFORE Trim
+#     (VapourSynth evaluates lazily, so only requested frames +/- 2 neighbors are processed;
+#      this also preserves temporal continuity across parallel GPU split seams.)
+#     Optimization: for progressive HD inputs (>600p) that will be downscaled to 540p anyway,
+#     downscale to 540p BEFORE MDegrain2 (4x fewer pixels -> ~2.5x faster with clean motion vectors).
 matrix_in = "170m" if orig_h <= 576 else "709"
 rgb_format = vs.RGBH if fp16 else vs.RGBS
+pre_scaled_before_mv = False
 
-if pre_scale_hd and clip.height > 600:
+aspect_540 = (out_w / out_h) if (out_w > 0 and out_h > 0) else (clip.width / clip.height)
+if pre_scale_hd and deint == "none" and clip.height > 600 and pre_clean == "hq":
+    pre_h = 540
+    pre_w = int(round(aspect_540 * pre_h / 2.0)) * 2
+    clip = core.resize.Spline36(clip, width=pre_w, height=pre_h)
+    pre_scaled_before_mv = True
+
+if pre_clean == "hq":
+    super_clip = core.mv.Super(clip, pel=2, sharp=2, rfilter=2)
+    bv2 = core.mv.Analyse(super_clip, isb=True, delta=2, blksize=8, overlap=4, search=4)
+    bv1 = core.mv.Analyse(super_clip, isb=True, delta=1, blksize=8, overlap=4, search=4)
+    fv1 = core.mv.Analyse(super_clip, isb=False, delta=1, blksize=8, overlap=4, search=4)
+    fv2 = core.mv.Analyse(super_clip, isb=False, delta=2, blksize=8, overlap=4, search=4)
+    clip = core.mv.Degrain2(clip, super_clip, bv1, fv1, bv2, fv2, thsad=200, thsadc=200)
+elif pre_clean not in ("none", "light"):
+    raise ValueError(f"Unknown pre_clean mode: {pre_clean}")
+
+# Optional trim (frame-exact split or time-based preview)
+fps_trim = clip.fps.numerator / clip.fps.denominator if clip.fps.denominator else 29.97
+if first_frame >= 0:
+    first = max(0, min(clip.num_frames - 1, first_frame))
+    last = min(clip.num_frames - 1, last_frame) if last_frame >= 0 else (clip.num_frames - 1)
+    clip = clip.std.Trim(first=first, last=last)
+elif start_sec > 0 or duration_sec > 0:
+    first = int(round(start_sec * fps_trim))
+    if duration_sec > 0:
+        last = min(clip.num_frames - 1, first + int(round(duration_sec * fps_trim)) - 1)
+    else:
+        last = clip.num_frames - 1
+    clip = clip.std.Trim(first=first, last=last)
+
+# 4. If input is already upscaled/blurry HD (>600p), downscale to 540p so 4x AI actually restores detail
+if pre_scale_hd and (not pre_scaled_before_mv) and clip.height > 600:
     # Compute 540p width preserving output aspect ratio (even multiple of 2)
     pre_h = 540
-    pre_w = int(round((out_w / out_h) * pre_h / 2.0)) * 2
+    pre_w = int(round(aspect_540 * pre_h / 2.0)) * 2
     clip_rgb = core.resize.Spline36(
         clip,
         width=pre_w,

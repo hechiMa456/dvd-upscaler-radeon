@@ -145,6 +145,16 @@ $packages = @(
         File  = "Bwdif-r4.1-win64.7z"
         Url   = "https://github.com/HolyWu/VapourSynth-Bwdif/releases/download/r4.1/Bwdif-r4.1-win64.7z"
         Label = "Bwdif r4.1 (deinterlacer)"
+    },
+    @{
+        File  = "znedi3_r3.3.7z"
+        Url   = "https://github.com/sekrit-twc/znedi3/releases/download/r3.3/znedi3_r3.3.7z"
+        Label = "znedi3 r3.3 (NNEDI3 deinterlacer for -PreClean hq)"
+    },
+    @{
+        File  = "vapoursynth-mvtools-v24-win64.7z"
+        Url   = "https://github.com/dubhatervapoursynth/vapoursynth-mvtools/releases/download/v24/vapoursynth-mvtools-v24-win64.7z"
+        Label = "mvtools v24 (MDegrain2 temporal denoiser for -PreClean hq)"
     }
 )
 
@@ -208,6 +218,8 @@ try {
     & $sevenZip x (Join-Path $dlDir "VSORT-Windows-x64.v15.16.7z") "-o$plugDir" -y | Out-Null
     & $sevenZip x (Join-Path $dlDir "BestSource-R16-VS-only-ci.7z") "-o$plugDir" -y | Out-Null
     & $sevenZip x (Join-Path $dlDir "Bwdif-r4.1-win64.7z") "-o$plugDir" -y | Out-Null
+    & $sevenZip x (Join-Path $dlDir "znedi3_r3.3.7z") "-o$plugDir" -y | Out-Null
+    & $sevenZip x (Join-Path $dlDir "vapoursynth-mvtools-v24-win64.7z") "-o$plugDir" -y | Out-Null
     & $sevenZip x (Join-Path $dlDir "scripts.v15.16.7z") "-o$sitePkg" -y | Out-Null
 
     if ($installCuda) {
@@ -255,7 +267,7 @@ Remove-Item -Recurse -Force $dlDir -ErrorAction SilentlyContinue
 
 # 6. Verify installation
 Write-Host "`n=== 5. Verifying VapourSynth & plugins ===" -ForegroundColor Cyan
-$requiredPlugins = if ($installTrt) { "('bs', 'bwdif', 'ort', 'trt')" } else { "('bs', 'bwdif', 'ort')" }
+$requiredPlugins = if ($installTrt) { "('bs', 'bwdif', 'znedi3', 'mv', 'ort', 'trt')" } else { "('bs', 'bwdif', 'znedi3', 'mv', 'ort')" }
 $verifyCode = @"
 import vapoursynth as vs
 import vsmlrt

@@ -74,7 +74,8 @@ param(
     # Pre-clean filter before AI inference (reduces MPEG-2 blockiness & GOP pumping / shimmering):
     #   none  : feed source directly (default)
     #   light : deblock + motion-adaptive temporal denoise (atadenoise) via lossless FFV1 intermediate
-    [ValidateSet("none", "light")]
+    #   hq    : znedi3 (NNEDI3) deinterlace + MDegrain2 motion-compensated temporal denoise in VapourSynth
+    [ValidateSet("none", "light", "hq")]
     [string]$PreClean = "none",
 
     # Subtle film grain strength (0 = off, 2 = subtle natural skin texture)
@@ -349,12 +350,14 @@ foreach ($job in $runList) {
     Write-Host "`n=== Running [$($job.name)]: $($job.desc) ===" -ForegroundColor Green
     Write-Host "Output    : $jobOut"
 
+    $vsPreClean = if ($PreClean -eq "hq") { "hq" } else { "none" }
+
     if ($useParallel) {
         # 1. Index source once & pre-build TRT engine via vspipe -i (avoids .bsindex and .engine write races)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $infoOut = & $vspipe -i -a "src=$processInput" -a "model=$($job.path)" -a "deint=$processDeint" -a "target_30fps=$(if ($Target30fps) { 1 } else { 0 })" -a "pre_scale_hd=1" -a "blend=$Blend" -a "fp16=1" -a "backend=$resolvedBackend" -a "device_id=$($gpuList[0])" -a "use_cuda_graph=$(if ($UseCudaGraph) { 1 } else { 0 })" -a "num_streams=$effStreams" -a "tile_w=$($job.tile)" -a "tile_h=$($job.tile)" -a "tile_overlap=$($job.overlap)" -a "out_w=$outW" -a "out_h=$outH" $pipeline 2>&1 | Out-String
+            $infoOut = & $vspipe -i -a "src=$processInput" -a "model=$($job.path)" -a "deint=$processDeint" -a "pre_clean=$vsPreClean" -a "target_30fps=$(if ($Target30fps) { 1 } else { 0 })" -a "pre_scale_hd=1" -a "blend=$Blend" -a "fp16=1" -a "backend=$resolvedBackend" -a "device_id=$($gpuList[0])" -a "use_cuda_graph=$(if ($UseCudaGraph) { 1 } else { 0 })" -a "num_streams=$effStreams" -a "tile_w=$($job.tile)" -a "tile_h=$($job.tile)" -a "tile_overlap=$($job.overlap)" -a "out_w=$outW" -a "out_h=$outH" $pipeline 2>&1 | Out-String
             $infoCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap
@@ -415,6 +418,7 @@ foreach ($job in $runList) {
                 "-Model", $job.path,
                 "-Resolution", $Resolution,
                 "-Deint", $processDeint,
+                "-PreClean", $vsPreClean,
                 "-Blend", "$Blend",
                 "-Backend", $resolvedBackend,
                 "-DeviceId", "$gpuId",
@@ -501,6 +505,7 @@ foreach ($job in $runList) {
         "-a", "src=$processInput",
         "-a", "model=$($job.path)",
         "-a", "deint=$processDeint",
+        "-a", "pre_clean=$vsPreClean",
         "-a", "target_30fps=$(if ($effTarget30) { 1 } else { 0 })",
         "-a", "pre_scale_hd=1",
         "-a", "blend=$Blend",
