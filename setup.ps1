@@ -243,20 +243,12 @@ try {
     Pop-Location
 }
 
-# 4. Download 4x realistic ONNX models
-Write-Host "`n=== 4. Downloading 4x realistic ONNX models ===" -ForegroundColor Cyan
+# 4. Download 4x ONNX model
+Write-Host "`n=== 4. Downloading 4x ONNX model ===" -ForegroundColor Cyan
 
 $hfBase = "https://huggingface.co/notaneimu/onnx-image-models/resolve/main"
 $models = @(
-    # Fast lightweight presets (sharp / strong / natural)
-    "4x-ClearRealityV1-fp32-opset17.onnx",
-    "4xNomos8k_span_otf_strong_fp32_opset17.onnx",
-    "4xLSDIRCompactv2.onnx",
-    # Gravure / live-action portrait candidates (photo_span / mosr / photo / nomos2)
-    "4xPurePhoto-Span.onnx",
-    "4xPurePhoto-RealPLSKR.onnx",
-    "4xNomos2_realplksr_dysample_256_fp32_fullyoptimized.onnx",
-    "4xNomos2_hq_mosr_fp32.onnx"
+    "4xPurePhoto-Span.onnx"
 )
 foreach ($m in $models) {
     Download-File -Url "$hfBase/$m" -Dest (Join-Path $modelsDir $m) -Label $m
@@ -286,5 +278,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "`n=== Setup complete! ===" -ForegroundColor Green
-Write-Host "Try a 10-second 3-model comparison:"
-Write-Host '  .\upscale.ps1 -InputFile "path\to\video.mkv" -ModelPreset compare -StartSeconds 60 -TestSeconds 10' -ForegroundColor Cyan
+Write-Host "Run a 10-second preview or full upscale (default: photo_span + znedi3 + MDegrain2):"
+Write-Host '  .\upscale.ps1 -InputFile "path\to\video.mkv" -StartSeconds 60 -TestSeconds 10 -UseCudaGraph' -ForegroundColor Cyan
+Write-Host '  .\upscale.ps1 -InputFile "path\to\video.mkv" -UseCudaGraph' -ForegroundColor Cyan

@@ -43,11 +43,14 @@ clip = core.bs.VideoSource(source=src)
 orig_h = clip.height
 
 # 2. Deinterlace (use znedi3 when pre_clean=hq for sharper edges & less moire; otherwise Bwdif)
+if pre_clean == "hq" and (not hasattr(core, "znedi3") or not hasattr(core, "mv")):
+    raise RuntimeError("PreClean 'hq' requires vsznedi3 and mvtools plugins in VapourSynth plugins directory.")
+
 if deint in ("single", "single_bff", "bob", "bob_bff"):
     field_map = {"single": 1, "single_bff": 0, "bob": 3, "bob_bff": 2}
     fld = field_map[deint]
     if pre_clean == "hq":
-        clip = core.znedi3.nnedi3(clip, field=fld)
+        clip = core.znedi3.nnedi3(clip, field=fld, nsize=4, nns=3, qual=2)
     else:
         clip = core.bwdif.Bwdif(clip, field=fld)
 elif deint == "none":
@@ -82,7 +85,7 @@ if pre_clean == "hq":
     bv1 = core.mv.Analyse(super_clip, isb=True, delta=1, blksize=8, overlap=4, search=4)
     fv1 = core.mv.Analyse(super_clip, isb=False, delta=1, blksize=8, overlap=4, search=4)
     fv2 = core.mv.Analyse(super_clip, isb=False, delta=2, blksize=8, overlap=4, search=4)
-    clip = core.mv.Degrain2(clip, super_clip, bv1, fv1, bv2, fv2, thsad=200, thsadc=200)
+    clip = core.mv.Degrain2(clip, super_clip, bv1, fv1, bv2, fv2, thsad=250, thsadc=250)
 elif pre_clean not in ("none", "light"):
     raise ValueError(f"Unknown pre_clean mode: {pre_clean}")
 

@@ -5,18 +5,9 @@ param(
     [string]$OutputFile = "",
 
     # Model preset:
-    #   sharp           : 4x-ClearRealityV1 (fast & crisp live-action 4x -> 1080p)
-    #   strong          : 4xNomos8k_span_otf_strong (fast & heavy deblur/compression cleanup 4x -> 1080p)
-    #   natural         : 4xLSDIRCompactv2 (fast Compact architecture, natural photographic detail 4x -> 1080p)
-    #   photo_span      : 4xPurePhoto-Span (ultra-fast portrait/photo-tuned SPAN 4x -> 1080p)
-    #   photo           : 4xPurePhoto-RealPLSKR (RealPLKSR, natural skin & hair texture)
-    #   nomos2          : 4xNomos2_realplksr_dysample (RealPLKSR + DySample, clean portraits with less grid artifact)
-    #   mosr            : 4xNomos2_hq_mosr (fast next-gen Nomos2 balance)
-    #   compare         : run original 3 fast models (sharp, strong, natural)
-    #   compare_gravure : run 4 gravure/live-action candidates (photo_span, mosr, photo, nomos2)
-    #   compare_all     : run ALL 7 working models for side-by-side comparison
-    [ValidateSet("sharp", "strong", "natural", "photo_span", "photo", "nomos2", "mosr", "compare", "compare_gravure", "compare_all")]
-    [string]$ModelPreset = "sharp",
+    #   photo_span : 4xPurePhoto-Span (ultra-fast portrait/photo-tuned SPAN 4x -> 1080p, natural skin & low flicker)
+    [ValidateSet("photo_span")]
+    [string]$ModelPreset = "photo_span",
 
     # Custom ONNX model path (overrides ModelPreset if set)
     [string]$Model = "",
@@ -28,8 +19,8 @@ param(
     # Keep 30fps (default: true -> half time & size; set -Target30fps:$false to keep 60fps)
     [bool]$Target30fps = $true,
 
-    # AI blend weight (0.0 - 1.0). Default 1.0 for maximum clarity; try 0.80-0.85 if too strong.
-    [double]$Blend = 1.0,
+    # AI blend weight (0.0 - 1.0). Default 0.90 for natural live-action texture.
+    [double]$Blend = 0.90,
 
     # Inference backend:
     #   auto : detect GPU & installed plugins (NVIDIA -> trt/cuda/dml, AMD/Intel -> dml)
@@ -72,14 +63,14 @@ param(
     [int]$Quality = 20,
 
     # Pre-clean filter before AI inference (reduces MPEG-2 blockiness & GOP pumping / shimmering):
-    #   none  : feed source directly (default)
+    #   hq    : znedi3 (NNEDI3) deinterlace + MDegrain2 motion-compensated temporal denoise in VapourSynth (default)
     #   light : deblock + motion-adaptive temporal denoise (atadenoise) via lossless FFV1 intermediate
-    #   hq    : znedi3 (NNEDI3) deinterlace + MDegrain2 motion-compensated temporal denoise in VapourSynth
-    [ValidateSet("none", "light", "hq")]
-    [string]$PreClean = "none",
+    #   none  : feed source directly (uses bwdif when deinterlacing is needed)
+    [ValidateSet("hq", "light", "none")]
+    [string]$PreClean = "hq",
 
-    # Subtle film grain strength (0 = off, 2 = subtle natural skin texture)
-    [int]$Grain = 2,
+    # Subtle film grain strength (0 = off, 1 = subtle natural texture)
+    [int]$Grain = 1,
 
     # Test mode: process only a short clip (seconds)
     [double]$StartSeconds = 0,
@@ -295,29 +286,12 @@ if ($PreClean -eq "light" -and $FirstFrame -lt 0) {
 
 # Preset definitions (file, tile_w, tile_h, overlap, num_streams, description)
 $presets = @{
-    "sharp"      = @{ file = "4x-ClearRealityV1-fp32-opset17.onnx";                      tile = 0;   overlap = -1; streams = 2; desc = "ClearRealityV1 4x (crisp live-action)" }
-    "strong"     = @{ file = "4xNomos8k_span_otf_strong_fp32_opset17.onnx";              tile = 0;   overlap = -1; streams = 2; desc = "Nomos8k SPAN Strong 4x (heavy deblur/DVD cleanup)" }
-    "natural"    = @{ file = "4xLSDIRCompactv2.onnx";                                    tile = 0;   overlap = -1; streams = 2; desc = "LSDIR Compact v2 4x (natural photographic texture)" }
-    "photo_span" = @{ file = "4xPurePhoto-Span.onnx";                                    tile = 0;   overlap = -1; streams = 2; desc = "PurePhoto SPAN 4x (ultra-fast portrait/photo)" }
-    "photo"      = @{ file = "4xPurePhoto-RealPLSKR.onnx";                               tile = 0;   overlap = -1; streams = 2; desc = "PurePhoto RealPLKSR 4x (natural skin & hair)" }
-    "nomos2"     = @{ file = "4xNomos2_realplksr_dysample_256_fp32_fullyoptimized.onnx"; tile = 256; overlap = 12; streams = 2; desc = "Nomos2 RealPLKSR DySample 4x (256x256 tiles, ov=12, clean portrait)" }
-    "mosr"       = @{ file = "4xNomos2_hq_mosr_fp32.onnx";                               tile = 0;   overlap = -1; streams = 2; desc = "Nomos2 HQ MOSR 4x (fast next-gen balance)" }
-}
-
-$compareGroups = @{
-    "compare"         = @("sharp", "strong", "natural")
-    "compare_gravure" = @("photo_span", "mosr", "photo", "nomos2")
-    "compare_all"     = @("sharp", "strong", "natural", "photo_span", "mosr", "photo", "nomos2")
+    "photo_span" = @{ file = "4xPurePhoto-Span.onnx"; tile = 0; overlap = -1; streams = 2; desc = "PurePhoto SPAN 4x (ultra-fast natural portrait/photo)" }
 }
 
 $runList = @()
 if ($Model) {
     $runList += @{ name = "custom"; path = $Model; tile = 480; overlap = -1; streams = 1; desc = (Split-Path -Leaf $Model) }
-} elseif ($compareGroups.ContainsKey($ModelPreset)) {
-    foreach ($k in $compareGroups[$ModelPreset]) {
-        $p = $presets[$k]
-        $runList += @{ name = $k; path = (Join-Path $scriptDir "models\$($p.file)"); tile = $p.tile; overlap = $p.overlap; streams = $p.streams; desc = $p.desc }
-    }
 } else {
     $p = $presets[$ModelPreset]
     $runList += @{ name = $ModelPreset; path = (Join-Path $scriptDir "models\$($p.file)"); tile = $p.tile; overlap = $p.overlap; streams = $p.streams; desc = $p.desc }
